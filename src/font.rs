@@ -2,7 +2,9 @@
 //! pulling in a font-rendering crate for a handful of search characters.
 //! Covers space, 0-9, A-Z (typed text is folded to uppercase for display,
 //! matching stays case-insensitive regardless), and `- _ .` since those are
-//! common in wallpaper filenames. Unsupported characters are skipped.
+//! common in wallpaper filenames, plus `/` for the picker's "3/24" counter
+//! (display only; it isn't accepted as search input). Unsupported
+//! characters are skipped.
 
 /// Each glyph is 7 rows, 5 bits per row (bit 4 = leftmost column).
 pub fn glyph(ch: char) -> Option<[u8; 7]> {
@@ -47,6 +49,7 @@ pub fn glyph(ch: char) -> Option<[u8; 7]> {
         '-' => [0, 0, 0, 31, 0, 0, 0],
         '_' => [0, 0, 0, 0, 0, 0, 31],
         '.' => [0, 0, 0, 0, 0, 12, 12],
+        '/' => [1, 1, 2, 4, 8, 16, 16],
         _ => return None,
     };
     Some(rows)

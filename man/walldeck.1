@@ -1,0 +1,238 @@
+.TH WALLDECK 1 "2026-09-17" "walldeck 0.1.0" "walldeck manual"
+.
+.SH NAME
+walldeck \- a Wayland layer\-shell wallpaper picker
+.
+.SH SYNOPSIS
+.B walldeck
+.RI [ OPTIONS ]
+.
+.SH DESCRIPTION
+.B walldeck
+is a one\-shot wallpaper picker for Wayland compositors implementing
+.BR wlr\-layer\-shell .
+It opens as a keyboard\-exclusive overlay \(em against any screen edge or
+as a centered grid, per the
+.B position
+setting \(em showing a scrollable set of thumbnails for every image in
+the configured wallpaper directory,
+lets you search, click, or navigate by keyboard, and on a selection hands the
+chosen file to an
+.BR awww (1)\-compatible
+backend before exiting. Cancelling (Escape with an empty search, or closing
+the surface) exits without touching anything.
+.PP
+Thumbnails are decoded and downscaled in\-process and cached on disk as JPEGs;
+there is no dependency on an external menu program, image\-processing
+subprocess, or system font. Rendering is a software blit into a shared
+memory buffer, so a
+.B \-\-release
+build is expected \(em see
+.B NOTES
+below.
+.PP
+.B walldeck
+does not itself set the wallpaper: it shells out to a configurable backend
+command (see
+.I command
+in
+.BR walldeck (5))
+using an
+.B img\ [flags]\ <path>
+calling convention. It optionally applies the same pick a second time, to a
+different backend namespace, for an overview/exposé layer \(em see the
+.B SECONDARY TARGET
+section of
+.BR walldeck (5).
+.
+.SH OPTIONS
+.TP
+.B \-h ", " \-\-help
+Print a short usage summary and exit.
+.TP
+.B \-V ", " \-\-version
+Print the version number and exit.
+.TP
+.B \-\-config\-path
+Print the path
+.B walldeck
+would read its configuration from, whether or not that file currently
+exists, and exit. Useful for confirming which of the paths in
+.B FILES
+below is actually in effect before editing it.
+.
+.SH CONTROLS
+.TP
+.B Left \fR/\fB Right
+Move the selection; loops past either end (a continuous cycle).
+.TP
+.B Up \fR/\fB Down
+In the centered grid, move one row. In the top, bottom, left and right
+strips, same as Left / Right (previous / next).
+.TP
+.B Home \fR/\fB End
+Jump to the first / last wallpaper (does not loop).
+.TP
+.B Page Up \fR/\fB Page Down
+Jump back / forward by one screenful of thumbnails (does not loop).
+.TP
+.B Enter
+Apply the currently selected wallpaper.
+.TP
+(typing)
+Filter the list by filename, case\-insensitively. Any printable
+character the search font can draw is accepted. Held keys repeat like
+Backspace does.
+.TP
+.B Backspace
+Delete one character from the search. Held down, it repeats at the
+compositor's keyboard repeat rate (or
+.IR key_repeat_delay_ms /
+.I key_repeat_rate
+from the config).
+.TP
+.B Ctrl+Backspace \fR/\fB Ctrl+W
+Delete the last word of the search. Spaces,
+.BR - ,
+.B _
+and
+.B .
+separate words, so
+.I forest\-lake_2
+loses one piece at a time.
+.TP
+.B Ctrl+F
+Pin or unpin the selected wallpaper. Pinned wallpapers are listed first and
+marked with a star (flat views) and
+.I pinned
+in the search pill. They are saved at once to
+.IR $XDG_STATE_HOME/walldeck/favorites ,
+one path relative to the wallpaper directory per line.
+.TP
+.B Ctrl+P
+Momentary live preview: apply the highlighted wallpaper to the main target now;
+press again on it to put the original back, or on another to switch. Escape or
+cancelling restores the original; Enter on the previewed wallpaper keeps it.
+Configurable with
+.I preview_shortcut
+in
+.BR walldeck (5).
+.TP
+.B Ctrl+S
+Cycle the sort mode: name, newest, shuffle. See
+.I sort
+in
+.BR walldeck (5).
+.TP
+.B Tab\fR, \fBShift+Tab
+Next or previous collection: all wallpapers, then the loose files in the wallpaper
+directory, then each top\-level folder. The current collection is shown in the
+search pill and the search applies inside it. Does nothing when there are no
+subfolders.
+.TP
+.B Ctrl+U
+Clear the whole search.
+.TP
+.B Escape
+Clear the search if non\-empty, otherwise close and cancel.
+.TP
+Mouse scroll
+Pan along the strip (or by rows in the centered grid).
+.TP
+Click
+Apply the clicked thumbnail immediately.
+.
+.SH EXIT STATUS
+.TP
+.B 0
+A wallpaper was applied successfully, or the picker was cancelled with no
+error.
+.TP
+.B 1
+Setup failed (missing backend, missing or empty wallpaper directory, thumbnail
+cache could not be built), or applying the selected wallpaper failed.
+.TP
+.B 2
+The command line could not be parsed (an unrecognized option was given).
+.
+.SH ENVIRONMENT
+.TP
+.B WALLDECK_CONFIG
+Overrides the configuration file path entirely; see
+.B FILES
+below and
+.BR walldeck (5).
+.TP
+.B XDG_CONFIG_HOME
+Used to locate the configuration file when
+.B WALLDECK_CONFIG
+is unset; falls back to
+.I ~/.config
+if unset or empty.
+.TP
+.B XDG_CACHE_HOME
+Used to locate the default thumbnail/blur cache directory; falls back to
+.I ~/.cache
+if unset or empty. Only consulted when
+.I cache_dir
+is left at its default in the config file.
+.TP
+.B HOME
+Used to expand a leading
+.B ~
+in any path\-valued configuration key, and as the basis for the
+.B XDG_CONFIG_HOME
+/
+.B XDG_CACHE_HOME
+fallbacks above.
+.
+.SH FILES
+.TP
+.I $WALLDECK_CONFIG
+Configuration file, if that variable is set and non\-empty. Takes priority
+over everything below.
+.TP
+.I $XDG_CONFIG_HOME/walldeck/config.conf
+Configuration file, otherwise.
+.TP
+.I ~/.config/walldeck/config.conf
+Configuration file, if
+.B XDG_CONFIG_HOME
+is also unset.
+See
+.BR walldeck (5)
+for the full key reference. A missing file, a missing key, or an unparsable
+value all fall back to a built\-in default rather than an error; walldeck
+only refuses to start over a missing backend or an unusable wallpaper
+directory (see
+.BR EXIT\ STATUS ).
+.TP
+.I $XDG_CACHE_HOME/walldeck/
+.TQ
+.I ~/.cache/walldeck/
+Default thumbnail cache (in a
+.I thumbs\-<size>/
+subdirectory, one JPEG per wallpaper) and, when
+the secondary target is enabled, generated secondary\-target images (under an
+.I effects/
+subdirectory). Both are safe to delete at any time; they are rebuilt on the
+next run. Location is configurable via
+.I cache_dir
+in
+.BR walldeck (5).
+.
+.SH NOTES
+Build and install in release mode. The renderer is pure software
+compositing and its animation timing assumes roughly frame\-paced ticks; a
+debug build is slow enough to visibly stutter and to throw the easing math
+off.
+.PP
+.B walldeck
+is a one\-shot program, not a daemon: bind it to a key in your compositor's
+configuration so it launches, is used once, and exits.
+.
+.SH SEE ALSO
+.BR walldeck (5)
+.
+.SH AUTHOR
+See the project's README and LICENSE for authorship and licensing.

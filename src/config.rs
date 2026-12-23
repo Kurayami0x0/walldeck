@@ -71,28 +71,16 @@ impl TransitionOpts {
 }
 
 /// An optional second wallpaper target: the same selection applied to a
-/// different backend namespace, using a differently-suffixed file. The
-/// typical use is a pre-blurred copy (`wall.jpg` -> `wall-b.jpg`) for an
-/// overview/exposé layer, but nothing here assumes that specific use.
+/// different backend namespace, as a blurred copy of the picked wallpaper.
+/// The typical use is an overview/exposé layer, but nothing here assumes
+/// that specific use.
 #[derive(Debug, Clone)]
 pub struct SecondaryTarget {
     pub enabled: bool,
     pub namespace: Option<String>,
-    /// Appended to the filename stem to find this target's file.
-    pub suffix: String,
-    /// When false, a failure applying this target (most commonly: no daemon
-    /// running for its namespace) is reported as a warning and the program
-    /// still exits successfully.
-    pub required: bool,
-    /// When a wallpaper has no matching `suffix` variant on disk, generate a
-    /// blurred copy on the fly instead of skipping this target. Generated
-    /// copies are cached under `cache_dir` (regenerated only when the
-    /// source changes) and never override a real variant file if one is
-    /// later added.
-    pub auto_blur: bool,
-    /// Gaussian blur sigma for `auto_blur`. Larger = blurrier; the `image`
-    /// crate's own units, roughly "pixels of blur radius".
-    pub blur_sigma: f32,
+    /// Effects applied, in order, to the picked wallpaper for this target
+    /// (`secondary_effects`). Empty applies the wallpaper unchanged.
+    pub effects: Vec<crate::effects::Effect>,
     pub opts: TransitionOpts,
 }
 
@@ -101,18 +89,47 @@ pub struct Config {
     // -- paths --
     pub wallpaper_dir: PathBuf,
     pub cache_dir: PathBuf,
+    /// Also offer wallpapers from subfolders of `wallpaper_dir`.
+    pub recursive: bool,
+    /// Order of the list when the search is empty (favorites always first).
+    pub sort: crate::sorting::SortMode,
+    /// Glob patterns of files to leave out (see `images::is_excluded`).
+    pub exclude: Vec<String>,
+    /// Set once `secondary_effects` appears in the config; the deprecated
+    /// `secondary_auto_blur` / `secondary_blur_sigma` only matter without it.
+    pub(crate) effects_explicit: bool,
+    pub(crate) legacy_auto_blur: Option<bool>,
+    pub(crate) legacy_blur_sigma: Option<f32>,
+    /// Longest edge of a cached thumbnail, in pixels. Thumbnails keep the
+    /// wallpaper's own aspect ratio; how they are cropped or fitted into a
+    /// cell is decided when drawing.
     pub thumbnail_size: u32,
+    /// JPEG quality of cached thumbnails, 1-100.
+    pub thumbnail_quality: u8,
     /// `None` disables the sound entirely. A configured-but-missing file is
     /// also silently skipped rather than treated as an error.
     pub sound_file: Option<PathBuf>,
     pub sound_command: String,
     pub notifications: bool,
+    /// Open with the wallpaper that is currently showing already selected
+    /// (read back from the backend's `query`).
+    pub preselect_current: bool,
+    /// Shell command run (detached) after a wallpaper has been applied, e.g.
+    /// `matugen image {path}`. Empty disables it. Never runs for a cancel.
+    pub post_apply_command: String,
 
     // -- backend --
     pub command: String,
     pub namespace: Option<String>,
     pub opts: TransitionOpts,
     pub secondary: SecondaryTarget,
+
+    // -- live preview --
+    /// Shortcut that momentarily previews the highlighted wallpaper on the
+    /// main target (`None` disables the feature).
+    pub preview_shortcut: Option<crate::preview::Chord>,
+    /// Transition used when previewing and when reverting.
+    pub preview_opts: TransitionOpts,
 
     // -- appearance --
     pub theme: Theme,
@@ -123,7 +140,14 @@ impl Default for Config {
         Config {
             wallpaper_dir: home_relative("Pictures/Wallpapers"),
             cache_dir: cache_relative("walldeck"),
+            recursive: true,
+            exclude: Vec::new(),
+            effects_explicit: false,
+            legacy_auto_blur: None,
+            legacy_blur_sigma: None,
+            sort: crate::sorting::SortMode::Name,
             thumbnail_size: 350,
+            thumbnail_quality: 88,
             // A freedesktop sound theme path, present on most desktop
             // installs. Missing file == no sound, so this is safe as a
             // default even where the theme isn't installed.
@@ -132,6 +156,8 @@ impl Default for Config {
             )),
             sound_command: "pw-play".to_string(),
             notifications: true,
+            preselect_current: true,
+            post_apply_command: String::new(),
 
             command: "awww".to_string(),
             namespace: None,
@@ -143,14 +169,19 @@ impl Default for Config {
             secondary: SecondaryTarget {
                 enabled: true,
                 namespace: Some("overview".to_string()),
-                suffix: "-b".to_string(),
-                required: false,
-                auto_blur: false,
-                blur_sigma: 20.0,
+                effects: vec![crate::effects::Effect::Blur(20.0)],
                 opts: TransitionOpts {
                     fps: Some("60".to_string()),
                     ..TransitionOpts::default()
                 },
+            },
+
+            preview_shortcut: crate::preview::Chord::parse("ctrl+p").ok().flatten(),
+            preview_opts: TransitionOpts {
+                transition_type: Some("fade".to_string()),
+                duration: Some("0.3".to_string()),
+                fps: Some("60".to_string()),
+                ..TransitionOpts::default()
             },
 
             theme: Theme::default(),
@@ -222,8 +253,19 @@ impl Config {
                     self.thumbnail_size = n.max(1) as u32;
                 }
             }
+            "thumbnail_quality" => {
+                if let Some(n) = v.int() {
+                    self.thumbnail_quality = n.clamp(1, 100) as u8;
+                }
+            }
             "sound_file" => self.sound_file = v.opt_text().map(|s| expand_path(&s)),
             "sound_command" => self.sound_command = v.text(),
+            "post_apply_command" => self.post_apply_command = v.text().trim().to_string(),
+            "preselect_current" => {
+                if let Some(b) = v.boolean() {
+                    self.preselect_current = b;
+                }
+            }
             "notifications" => {
                 if let Some(b) = v.boolean() {
                     self.notifications = b;
@@ -239,29 +281,55 @@ impl Config {
                 }
             }
             "secondary_namespace" => self.secondary.namespace = v.opt_text(),
-            "secondary_suffix" => self.secondary.suffix = v.text(),
-            "secondary_required" => {
+            // Removed with the `-b` variant system. Accepted so an old
+            // config still loads, but they do nothing any more.
+            "secondary_suffix" | "secondary_required" => {
+                eprintln!("walldeck: `{key}` was removed (the secondary target now gets a blurred copy of the picked wallpaper) and is ignored");
+            }
+            "sort" => match crate::sorting::SortMode::parse(&v.text()) {
+                Some(m) => self.sort = m,
+                None => eprintln!("walldeck: {}: '{}' is not a valid sort (name, newest, shuffle)", v.loc, v.raw),
+            },
+            "recursive" => {
                 if let Some(b) = v.boolean() {
-                    self.secondary.required = b;
+                    self.recursive = b;
                 }
             }
+            "exclude" => {
+                self.exclude = v.text().split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+            }
+            "preview_shortcut" => match crate::preview::Chord::parse(&v.text()) {
+                Ok(c) => self.preview_shortcut = c,
+                Err(msg) => eprintln!("walldeck: {}: preview_shortcut: {msg}", v.loc),
+            },
+            "secondary_effects" => {
+                let loc = v.loc.to_string();
+                let raw = v.raw.to_string();
+                self.secondary.effects = crate::effects::parse_chain(&v.text(), |msg| {
+                    eprintln!("walldeck: {loc}: secondary_effects = {raw}: {msg}; skipped");
+                });
+                self.effects_explicit = true;
+            }
+            // Deprecated spellings of `secondary_effects = blur:<sigma>`:
+            // remembered here and folded in by `finish`.
             "secondary_auto_blur" => {
                 if let Some(b) = v.boolean() {
-                    self.secondary.auto_blur = b;
+                    self.legacy_auto_blur = Some(b);
                 }
             }
             "secondary_blur_sigma" => {
                 if let Some(n) = v.float() {
-                    self.secondary.blur_sigma = n.max(0.1) as f32;
+                    self.legacy_blur_sigma = Some(n.max(0.1) as f32);
                 }
             }
 
             _ => {
                 // Transition options for both targets share one table,
                 // distinguished by the `secondary_` prefix.
-                return match key.strip_prefix("secondary_") {
-                    Some(rest) => set_transition_key(&mut self.secondary.opts, rest, v),
-                    None => set_transition_key(&mut self.opts, key, v),
+                return match (key.strip_prefix("secondary_"), key.strip_prefix("preview_")) {
+                    (Some(rest), _) => set_transition_key(&mut self.secondary.opts, rest, v),
+                    (_, Some(rest)) => set_transition_key(&mut self.preview_opts, rest, v),
+                    _ => set_transition_key(&mut self.opts, key, v),
                 };
             }
         }
@@ -272,14 +340,29 @@ impl Config {
     /// at once, so it can't be done during the per-key pass.
     fn finish(mut self) -> Self {
         self.theme.clamp();
+        let legacy = self.legacy_auto_blur.is_some() || self.legacy_blur_sigma.is_some();
+        if self.effects_explicit {
+            if legacy {
+                eprintln!("walldeck: secondary_auto_blur / secondary_blur_sigma are deprecated and ignored because secondary_effects is set");
+            }
+        } else if legacy {
+            self.secondary.effects = match self.legacy_auto_blur {
+                Some(false) => Vec::new(),
+                _ => vec![crate::effects::Effect::Blur(self.legacy_blur_sigma.unwrap_or(20.0))],
+            };
+            if !self.secondary.effects.is_empty() {
+                eprintln!(
+                    "walldeck: secondary_auto_blur / secondary_blur_sigma are deprecated; use `secondary_effects = {}` instead",
+                    crate::effects::chain_canonical(&self.secondary.effects)
+                );
+            }
+        }
+        // Bookkeeping for the pass above only: not part of the finished config.
+        self.effects_explicit = false;
+        self.legacy_auto_blur = None;
+        self.legacy_blur_sigma = None;
         if self.sound_command.is_empty() {
             self.sound_file = None;
-        }
-        // An empty suffix would make the secondary file identical to the
-        // primary, which in turn would make every wallpaper look like its own
-        // variant and filter the whole list away.
-        if self.secondary.suffix.is_empty() {
-            self.secondary.enabled = false;
         }
         self
     }
@@ -407,11 +490,16 @@ impl Value<'_> {
         })
     }
 
+    /// Four cubic-bezier numbers, or the name of a preset curve (`ease_out`,
+    /// `ease_out_back`, ... see `anim::curve_preset`).
     pub fn curve(&self) -> Option<(f64, f64, f64, f64)> {
         let text = self.text();
+        if let Some(c) = crate::anim::curve_preset(&text) {
+            return Some(c);
+        }
         let parts: Vec<&str> = text.split(',').map(|s| s.trim()).collect();
         if parts.len() != 4 {
-            self.warn("4 comma-separated numbers");
+            self.warn("a curve name (e.g. ease_out) or 4 comma-separated numbers");
             return None;
         }
         let nums: Option<Vec<f64>> = parts.iter().map(|p| p.parse::<f64>().ok()).collect();
@@ -419,6 +507,25 @@ impl Value<'_> {
             Some(n) => Some((n[0], n[1], n[2], n[3])),
             None => {
                 self.warn("4 valid numbers");
+                None
+            }
+        }
+    }
+
+    /// A width:height ratio written `16:9`, `16/9` or as one number (`1.78`).
+    pub fn ratio(&self) -> Option<f64> {
+        let text = self.text();
+        let parsed = match text.split_once([':', '/']) {
+            Some((w, h)) => match (w.trim().parse::<f64>(), h.trim().parse::<f64>()) {
+                (Ok(w), Ok(h)) if h > 0.0 => Some(w / h),
+                _ => None,
+            },
+            None => text.parse::<f64>().ok(),
+        };
+        match parsed.filter(|r| r.is_finite() && *r > 0.0) {
+            Some(r) => Some(r),
+            None => {
+                self.warn("a ratio like 16:9, 4/3 or 1.5");
                 None
             }
         }
@@ -668,11 +775,20 @@ mod tests {
     }
 
     #[test]
-    fn empty_secondary_suffix_disables_the_target() {
+    fn removed_secondary_keys_are_accepted_and_ignored() {
         let mut cfg = Config::default();
-        cfg.set_key("secondary_suffix", &v("", "secondary_suffix"));
-        let cfg = cfg.finish();
-        assert!(!cfg.secondary.enabled, "an empty suffix would match every file");
+        assert!(cfg.set_key("secondary_suffix", &v("-b", "secondary_suffix")));
+        assert!(cfg.set_key("secondary_required", &v("true", "secondary_required")));
+        assert!(cfg.finish().secondary.enabled, "no longer depends on a suffix");
+    }
+
+    #[test]
+    fn exclude_is_a_trimmed_comma_list() {
+        let mut cfg = Config::default();
+        cfg.set_key("exclude", &v(" *-b.* , private/* ,, ", "exclude"));
+        assert_eq!(cfg.exclude, vec!["*-b.*".to_string(), "private/*".to_string()]);
+        cfg.set_key("recursive", &v("false", "recursive"));
+        assert!(!cfg.recursive);
     }
 
     #[test]
@@ -681,6 +797,64 @@ mod tests {
         assert_eq!(cfg.opts.transition_type.as_deref(), Some("center"));
         cfg.set_key("transition_type", &v("", "transition_type"));
         assert_eq!(cfg.opts.transition_type, None, "empty must mean 'omit the flag'");
+    }
+
+    #[test]
+    fn curves_accept_names_or_four_numbers() {
+        assert_eq!(v("ease_out_back", "k").curve(), crate::anim::curve_preset("ease_out_back"));
+        assert_eq!(v("\"Ease-In-Out\"", "k").curve(), Some((0.42, 0.0, 0.58, 1.0)));
+        assert_eq!(v("0.1, 0.2, 0.3, 0.4", "k").curve(), Some((0.1, 0.2, 0.3, 0.4)));
+        assert_eq!(v("bouncy", "k").curve(), None);
+        assert_eq!(v("0.1, 0.2, 0.3", "k").curve(), None);
+    }
+
+    #[test]
+    fn ratios_accept_colon_slash_or_a_number() {
+        let r = |s: &str| v(s, "thumb_aspect").ratio();
+        assert!((r("16:9").unwrap() - 16.0 / 9.0).abs() < 1e-9);
+        assert!((r("4/3").unwrap() - 4.0 / 3.0).abs() < 1e-9);
+        assert_eq!(r("1.5"), Some(1.5));
+        assert_eq!(r(" 3 : 2 "), Some(1.5));
+        assert_eq!(r("1:0"), None, "no division by zero");
+        assert_eq!(r("wide"), None);
+        assert_eq!(r("-2"), None);
+    }
+
+    #[test]
+    fn thumbnail_quality_is_clamped() {
+        let mut cfg = Config::default();
+        assert!(cfg.set_key("thumbnail_quality", &v("250", "thumbnail_quality")));
+        assert_eq!(cfg.thumbnail_quality, 100);
+        assert!(cfg.set_key("thumbnail_quality", &v("0", "thumbnail_quality")));
+        assert_eq!(cfg.thumbnail_quality, 1);
+        assert!(cfg.set_key("thumbnail_quality", &v("lots", "thumbnail_quality")));
+        assert_eq!(cfg.thumbnail_quality, 1, "a bad value keeps the previous one");
+    }
+
+    /// The shipped example claims every key is shown at its built-in default,
+    /// so an empty config and the example must behave identically. Run each
+    /// line through the same handlers `load()` uses: every key has to be
+    /// recognised (a typo'd or removed key fails here) and the result has to
+    /// equal `Config::default()`.
+    #[test]
+    fn the_example_config_is_exactly_the_defaults() {
+        let text = include_str!("../config.example.conf");
+        let mut cfg = Config::default();
+        let mut keys = 0;
+        for (n, raw) in text.lines().enumerate() {
+            let line = strip_comment(raw).trim();
+            if line.is_empty() || (line.starts_with('[') && line.ends_with(']')) {
+                continue;
+            }
+            let (key, value) = line.split_once('=').unwrap_or_else(|| panic!("line {}: not key = value", n + 1));
+            let (key, loc) = (key.trim(), format!("example:{}", n + 1));
+            let v = Value { raw: value.trim(), key, loc: &loc };
+            assert!(cfg.set_key(key, &v) || cfg.theme.set_key(key, &v), "line {}: unknown key '{key}'", n + 1);
+            keys += 1;
+        }
+        let cfg = cfg.finish();
+        assert!(keys > 80, "only {keys} keys parsed -- is the example file being read?");
+        assert_eq!(format!("{cfg:?}"), format!("{:?}", Config::default().finish()));
     }
 
     #[test]
@@ -706,5 +880,54 @@ mod tests {
         let (key, raw_value) = line.split_once('=').unwrap();
         let val = v(raw_value.trim(), key.trim());
         assert!(val.color().is_some(), "expected a valid color, got raw={:?}", val.raw);
+    }
+
+    #[test]
+    fn secondary_effects_parse_into_a_chain_and_default_to_a_blur() {
+        let cfg = Config::default();
+        assert_eq!(cfg.secondary.effects, vec![crate::effects::Effect::Blur(20.0)]);
+        let mut cfg = Config::default();
+        assert!(cfg.set_key("secondary_effects", &v("blur:10, dim:0.5, bogus:1", "secondary_effects")));
+        let cfg = cfg.finish();
+        use crate::effects::Effect::*;
+        assert_eq!(cfg.secondary.effects, vec![Blur(10.0), Dim(0.5)], "the malformed one is skipped");
+        let mut cfg = Config::default();
+        cfg.set_key("secondary_effects", &v("", "secondary_effects"));
+        assert!(cfg.finish().secondary.effects.is_empty(), "an empty chain applies the wallpaper unchanged");
+    }
+
+    #[test]
+    fn the_deprecated_blur_keys_map_onto_the_chain_unless_effects_is_set() {
+        use crate::effects::Effect::*;
+        let mut cfg = Config::default();
+        cfg.set_key("secondary_blur_sigma", &v("35", "secondary_blur_sigma"));
+        assert_eq!(cfg.finish().secondary.effects, vec![Blur(35.0)]);
+        let mut cfg = Config::default();
+        cfg.set_key("secondary_auto_blur", &v("false", "secondary_auto_blur"));
+        cfg.set_key("secondary_blur_sigma", &v("35", "secondary_blur_sigma"));
+        assert!(cfg.finish().secondary.effects.is_empty(), "auto_blur off meant no blur");
+        let mut cfg = Config::default();
+        cfg.set_key("secondary_auto_blur", &v("true", "secondary_auto_blur"));
+        cfg.set_key("secondary_effects", &v("dim:0.3", "secondary_effects"));
+        assert_eq!(cfg.finish().secondary.effects, vec![Dim(0.3)], "an explicit chain wins whatever the order");
+    }
+
+    #[test]
+    fn preview_keys_parse_and_route_to_their_own_transition_options() {
+        let cfg = Config::default();
+        assert_eq!(cfg.preview_shortcut.map(|c| (c.ctrl, c.key)), Some((true, crate::preview::ChordKey::Char('p'))));
+        let mut cfg = Config::default();
+        assert!(cfg.set_key("preview_shortcut", &v("alt+o", "preview_shortcut")));
+        assert_eq!(cfg.preview_shortcut.map(|c| (c.alt, c.key)), Some((true, crate::preview::ChordKey::Char('o'))));
+        assert!(cfg.set_key("preview_shortcut", &v("none", "preview_shortcut")));
+        assert!(cfg.preview_shortcut.is_none());
+        assert!(cfg.set_key("preview_shortcut", &v("p", "preview_shortcut")), "a bad value warns but is not an unknown key");
+        assert!(cfg.preview_shortcut.is_none(), "and leaves the setting as it was");
+        assert!(cfg.set_key("preview_transition_type", &v("wipe", "preview_transition_type")));
+        assert!(cfg.set_key("preview_transition_duration", &v("0.8", "preview_transition_duration")));
+        assert_eq!(cfg.preview_opts.transition_type.as_deref(), Some("wipe"));
+        assert_eq!(cfg.preview_opts.duration.as_deref(), Some("0.8"));
+        assert_eq!(cfg.opts.transition_type.as_deref(), Some("center"), "the main target is untouched");
+        assert_eq!(cfg.secondary.opts.transition_type, None);
     }
 }

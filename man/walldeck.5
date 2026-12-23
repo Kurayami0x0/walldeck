@@ -1,0 +1,1125 @@
+.TH WALLDECK 5 "2026-09-17" "walldeck 0.1.0" "walldeck manual"
+.
+.SH NAME
+walldeck \- configuration file for
+.BR walldeck (1)
+.
+.SH SYNOPSIS
+.I $WALLDECK_CONFIG
+.br
+.I $XDG_CONFIG_HOME/walldeck/config.conf
+.br
+.I ~/.config/walldeck/config.conf
+.
+.SH DESCRIPTION
+.B walldeck
+reads a single configuration file, found by the first path in
+.B SYNOPSIS
+above that applies:
+.B WALLDECK_CONFIG
+if set and non\-empty, otherwise
+.I $XDG_CONFIG_HOME/walldeck/config.conf
+if
+.B XDG_CONFIG_HOME
+is set and non\-empty, otherwise
+.IR ~/.config/walldeck/config.conf .
+Run
+.B walldeck \-\-config\-path
+to print which one is actually in effect.
+.PP
+The format is flat
+.RI \(lq key\ =\ value \(rq
+lines, one per line.
+.B #
+starts a comment, running to the end of the line unless it falls
+inside a double\-quoted value (so a color like
+.RI \(lq "#1e1e2eeb" \(rq
+is not mistaken for a comment).
+.RI \(lq [section] \(rq
+headers are purely cosmetic grouping for readability; keys are
+global regardless of which section they appear under, and every key
+name is unique across the whole file.
+.PP
+Every key has a built\-in default and every key is optional \(en an
+empty or missing file behaves identically to one containing every
+default explicitly. An unparsable value or an unrecognized key
+prints a warning to stderr naming the file and line and otherwise
+falls back to \(en or, for an unrecognized key, simply ignores \(en
+that one setting; a mistake in the file never prevents
+.B walldeck
+from starting.
+.PP
+A value may be double\-quoted; quoting is only needed to preserve
+leading or trailing whitespace. An empty value
+.RI ( key\ = ,
+nothing after the
+.BR = )
+means different things depending on the key, noted below \(en most
+commonly \(lquse the backend's own default for this\(rq for the
+transition options.
+.PP
+Path\-valued keys expand a leading
+.B ~
+and
+.B $VAR
+/
+.B ${VAR}
+references, same as a shell would; an undefined variable expands to
+nothing.
+.
+.SH PATHS
+.TP
+.BI wallpaper_dir\  path
+Directory scanned for wallpapers, recursively unless
+.I recursive
+is off. A wallpaper is identified by its path below this directory.
+Supported extensions: jpg, jpeg, png, gif, bmp, webp.
+.br
+Default:
+.IR ~/Pictures/Wallpapers .
+.TP
+.BI recursive\  bool
+Also list wallpapers in subfolders of
+.IR wallpaper_dir ,
+skipping hidden folders and symlinked folders, at most 8 levels deep.
+In the picker,
+.B Tab
+and
+.B Shift+Tab
+step through the collections: all wallpapers, the loose files in
+.IR wallpaper_dir ,
+then each top\-level folder.
+.br
+Default:
+.RI \(lq true \(rq.
+.TP
+.BI sort\  mode
+Order of the list when the search is empty:
+.BR name ,
+.B newest
+(most recently modified first) or
+.BR shuffle .
+Pinned favorites always come first.
+.B Ctrl+S
+cycles the mode in the picker; shuffle is fixed for the session and
+reshuffles each time it is cycled back to.
+.br
+Default:
+.RI \(lq name \(rq.
+.TP
+.BI exclude\  globs
+Comma\-separated patterns of files to leave out.
+.B *
+matches any run of characters,
+.B ?
+one character, case\-insensitively.
+A pattern without a
+.B /
+is matched against the file name in any folder
+.RI ( *\-b.* ),
+one with a
+.B /
+against the whole path relative to
+.I wallpaper_dir
+.RI ( private/* ).
+.br
+Default: empty.
+.TP
+.BI cache_dir\  path
+Directory for generated thumbnails and, for the secondary target, generated
+effects images (under an
+.I effects/
+subdirectory of this). Safe to delete at any time; rebuilt on next
+run.
+.br
+Default:
+.IR $XDG_CACHE_HOME/walldeck .
+.TP
+.BI thumbnail_size\  pixels
+Length of the longest edge of the cached thumbnails. They are JPEGs
+that keep each wallpaper's own aspect ratio; cropping or fitting them
+to a thumbnail's shape happens when drawing (see
+.I thumb_fit
+in
+.BR LAYOUT ),
+so one cache serves every shape and layout. Keep at or above
+.I icon_size
+or the picker will be upscaling them. They are stored under
+.IR cache_dir/thumbs\-<size>/ ;
+changing this starts a fresh cache on the next run and deletes the
+old one, as does the first run after upgrading from a version that
+cached square crops.
+.br
+Default:
+.RI \(lq 350 \(rq.
+.TP
+.BI thumbnail_quality\  quality
+JPEG quality of the cached thumbnails, 1 to 100.
+.br
+Default:
+.RI \(lq 88 \(rq.
+.TP
+.BI sound_file\  path
+Sound file played once when the wallpaper changes and once when a
+thumbnail build starts. A missing file, or a missing
+.IR sound_command ,
+is silently skipped. Leave empty to disable the sound entirely.
+.br
+Default:
+.IR /usr/share/sounds/freedesktop/stereo/complete.oga .
+.TP
+.BI sound_command\  program
+Player invoked as
+.RI \(lq "program sound_file" \(rq.
+Must be on
+.BR PATH .
+.br
+Default:
+.RI \(lq pw\-play \(rq.
+.TP
+.BI post_apply_command\  command
+Shell command run through
+.BR sh (1)
+after a wallpaper has been applied; it is not run when the picker is cancelled.
+The text
+.B {path}
+is replaced by the shell\-quoted absolute path of the chosen wallpaper (the
+original, not a secondary\-target copy), and the environment variables
+.B WALLDECK_PATH
+and
+.B WALLDECK_NAME
+are set.
+The command is started and not waited for, with its output discarded.
+For example
+.RI \(lq "matugen image {path}" \(rq.
+Leave empty to disable.
+.br
+Default: empty.
+.TP
+.BI notifications\  bool
+Desktop notifications via
+.BR notify\-send (1),
+skipped silently if it is not installed.
+.br
+Default:
+.RI \(lq true \(rq.
+.
+.SH WALLPAPER BACKEND
+.TP
+.BI command\  program
+The backend client binary, invoked as
+.RI \(lq "program img [flags] path" \(rq.
+Point this at whatever provides that interface \(en
+.BR awww (1)
+itself, a distribution still packaging the pre\-rename
+.B swww
+name, or a fork.
+.br
+Default:
+.RI \(lq awww \(rq.
+.TP
+.BI namespace\  name
+Backend namespace for the primary target. Empty uses the backend's
+own default (unnamed) namespace.
+.br
+Default: empty.
+.TP
+.BI preselect_current\  bool
+Open with the wallpaper that is showing right now already selected and
+scrolled into view (centred in a strip, or its row brought to the top of
+a grid), instead of at the first entry. It is found by running
+.RI \(lq "<command> query" \(rq
+(with
+.I \-\-namespace
+when
+.I namespace
+is set), which takes at most a second and never prevents the picker from
+opening. The reported wallpaper is matched to your wallpaper directory by
+path (following symlinks), or by file name when that is unambiguous. If it
+can't be determined, or isn't in the directory, the picker opens at the
+first entry. With several outputs showing different wallpapers, the first
+one the backend lists that is in your directory wins.
+.br
+Default:
+.RI \(lq true \(rq.
+.PP
+The remaining keys in this section configure the primary target's
+transition. Every one is passed straight through to the backend as
+the matching
+.RI \(lq "\-\-flag value" \(rq
+pair, and
+.B omitted from the command line entirely when left empty
+\(en so an empty value means \(lquse whatever the backend defaults
+to\(rq, not \(lqpass an empty flag\(rq. Consult your backend's own
+.RI \(lq "img \-\-help" \(rq
+for the authoritative list of what each accepts; for
+.BR awww (1)
+specifically,
+.I transition_type
+accepts
+.IR simple ,
+.IR fade ,
+.IR left ,
+.IR right ,
+.IR top ,
+.IR bottom ,
+.IR wipe ,
+.IR grow ,
+.IR center ,
+.IR outer ,
+.IR any ,
+or
+.IR random ,
+and
+.I transition_angle
+/
+.I transition_pos
+are only meaningful with
+.IR wipe / grow / outer .
+.TP
+.BI transition_type\  value
+.br
+Default:
+.RI \(lq center \(rq.
+.TP
+.BI transition_fps\  value
+.br
+Default:
+.RI \(lq 60 \(rq.
+.TP
+.BI transition_duration\  value
+.TP
+.BI transition_step\  value
+.TP
+.BI transition_angle\  value
+.TP
+.BI transition_pos\  value
+.TP
+.BI transition_bezier\  value
+.TP
+.BI transition_wave\  value
+.TP
+.BI resize\  value
+Passed as
+.BR \-\-resize .
+.TP
+.BI fill_color\  value
+Passed as
+.BR \-\-fill\-color .
+.TP
+.BI filter\  value
+Passed as
+.BR \-\-filter .
+.TP
+.BI extra_args\  args
+Appended verbatim, after everything above. Whitespace\-split with no
+quoting or escaping, so an argument containing a space cannot be
+expressed here; wrap
+.B walldeck
+in a script if you need that.
+.
+.SH LIVE PREVIEW
+A momentary preview of the highlighted wallpaper on the main target (never the
+secondary one), started by a shortcut.
+It is not a mode: moving the highlight does not change what is previewed.
+Pressing the shortcut again on the previewed wallpaper puts the original back,
+and on another wallpaper switches the preview.
+.B Escape
+(once the search is clear) or cancelling puts the original back;
+.B Enter
+on the previewed wallpaper keeps it without applying it twice, and still runs the
+secondary target and
+.IR post_apply_command .
+Backend calls run on a worker thread, so the picker never waits for them.
+.PP
+The original has to be known: the backend must report exactly one wallpaper
+showing.
+Otherwise (daemon down, a colour fill, different images per output) the shortcut
+is disabled for that run and a notification says so.
+If
+.B walldeck
+is killed during a preview, the previewed wallpaper stays applied.
+.TP
+.BI preview_shortcut\  chord
+Modifiers and a key joined by
+.BR + ,
+for example
+.IR ctrl+p ,
+.I alt+shift+o
+or
+.IR f5 .
+A letter or digit needs
+.B ctrl
+or
+.BR alt ;
+function keys (f1\-f12) can stand alone.
+.I none
+disables the feature.
+.br
+Default:
+.RI \(lq ctrl+p \(rq.
+.TP
+.BI preview_transition_type\  type
+.TQ
+.BI preview_transition_duration\  seconds
+.TQ
+.IR preview_transition_fps ", " preview_transition_step ", " preview_transition_angle ,
+.TQ
+.IR preview_transition_pos ", " preview_transition_bezier ", " preview_transition_wave ,
+.TQ
+.IR preview_resize ", " preview_fill_color ", " preview_filter ", " preview_extra_args
+The transition used for previewing and reverting; the same options as the main
+target's, with a
+.I preview_
+prefix.
+.br
+Defaults: type
+.IR fade ,
+duration
+.IR 0.3 ,
+fps
+.IR 60 .
+.SH SECONDARY TARGET
+An optional second application of the same pick, to a different backend
+namespace, after running it through the
+.I secondary_effects
+chain \(en typically for an overview or exposé layer.
+Images are made the first time a wallpaper is picked and cached under
+.IR cache_dir/effects/<chain> ,
+regenerated only when the wallpaper or the chain changes; the caches of other
+chains and of wallpapers that are gone are removed at start\-up.
+.PP
+If you only run one backend daemon, set
+.I secondary_enabled\ =\ false.
+Left enabled, a missing daemon for the secondary namespace is tolerated: it is
+reported as a warning and a notification and
+.B walldeck
+still exits successfully having applied the primary wallpaper.
+.PP
+The keys
+.I secondary_suffix
+and
+.I secondary_required
+belonged to the removed hand\-placed
+.RB \(lq \-b \(rq
+variant files; they are still accepted, warn once and are ignored.
+.TP
+.BI secondary_enabled\  bool
+.br
+Default:
+.RI \(lq true \(rq.
+.TP
+.BI secondary_namespace\  name
+Empty uses the backend's own default namespace, same as
+.I namespace
+above \(en not useful in practice unless the primary target also
+uses a non\-default namespace, since otherwise the two targets would
+collide.
+.br
+Default:
+.RI \(lq overview \(rq.
+.TP
+.BI secondary_effects\  chain
+Ordered, comma\-separated effects applied to the picked wallpaper for the
+secondary target:
+.RS
+.TP
+.BI blur: sigma
+Gaussian blur; larger is blurrier (the
+.B image
+crate's units, roughly pixels of radius).
+.TP
+.BI dim: amount
+Darken: 0 leaves the image alone, 1 is black.
+.TP
+.BI tint: #rrggbb : strength
+Blend toward a colour: 0 leaves the image alone, 1 is a flat fill.
+.RE
+.IP
+Example:
+.RI \(lq "blur:20, dim:0.4, tint:#1e1e2e:0.3" \(rq .
+Quote the value if it contains a
+.BR # ,
+which otherwise starts a comment.
+The order matters.
+An empty chain applies the picked wallpaper unchanged; a malformed effect is
+reported and skipped.
+.br
+Default:
+.RI \(lq blur:20 \(rq.
+.TP
+.BI secondary_auto_blur\  bool
+.TQ
+.BI secondary_blur_sigma\  sigma
+Deprecated spellings of
+.RI \(lq blur: sigma \(rq :
+they still work, with a one\-time warning, unless
+.I secondary_effects
+is set.
+.PP
+Every transition\-option key from
+.B WALLPAPER BACKEND
+above also exists here with a
+.I secondary_
+prefix \(em
+.IR secondary_transition_type ,
+.IR secondary_transition_fps ,
+.IR secondary_extra_args ,
+and so on \(em configured independently for this target. Only
+.I secondary_transition_fps
+differs from the primary's defaults, defaulting to
+.RI \(lq 60 \(rq
+like the primary; every other secondary transition key defaults
+empty.
+.
+.SH LAYOUT
+Where the picker appears, and pixel sizes for the icon panel and
+the search bar, which is rendered as its own pill centered under
+the panel in every position rather than attached to it. The panel's
+size is derived from
+.IR icon_size ,
+.IR spacing ,
+.I padding
+and the visible counts below.
+.TP
+.BI position\  place
+Where the picker appears: one of
+.IR top ,
+.IR bottom ,
+.IR left ,
+.I right
+(a strip against that screen edge, sliding in from it) or
+.I center
+(a floating grid).
+.br
+Default:
+.RI \(lq center \(rq.
+.TP
+.BI visible_items\  count
+Thumbnails shown at once along a top, bottom, left or right strip.
+.br
+Default:
+.RI \(lq 3 \(rq.
+.TP
+.BI grid_columns\  count
+.TQ
+.BI grid_rows\  count
+Visible grid size for
+.IR "position = center" .
+A single row of three is
+.IR "grid_columns = 3" ,
+.IR "grid_rows = 1" .
+A single row behaves as a horizontal strip, like
+.I top
+and
+.IR bottom :
+it scrolls one cell at a time rather than a row at a time, and up and
+down step like left and right.
+.br
+Default:
+.RI \(lq 2 \(rq
+and
+.RI \(lq 2 \(rq.
+.PP
+If the output is too small for the requested counts, they are reduced
+to what fits (never below one), so the picker and its search pill stay
+fully on screen.
+.TP
+.BI edge_margin\  pixels
+Gap between the screen edge and the picker, for the four edge
+positions.
+.br
+Default:
+.RI \(lq 16 \(rq.
+.TP
+.BI scroll_indicator\  bool
+Draw a thin scroll bar along the panel when there are more thumbnails
+than fit.
+.br
+Default:
+.RI \(lq true \(rq.
+.TP
+.BI strip_loop\  bool
+In the centered layout with a single row, loop the strip endlessly: after
+the last wallpaper comes the first again, for the arrow keys, the wheel and
+clicks, and the selected thumbnail stays centred.
+Looping needs at least two more wallpapers than visible columns and is
+re-evaluated as the search narrows the list; the scroll indicator is hidden
+while it is active.
+Grids and the edge strips never loop.
+.br
+Default:
+.RI \(lq true \(rq.
+.TP
+.BI click_outside_closes\  bool
+Clicking anywhere outside the picker (left or right button) closes it,
+as Escape does. This works by keeping a fully transparent surface the
+size of the output behind the picker to catch those clicks, so while the
+picker is open it also blocks clicks and scrolling from reaching the
+windows underneath. (Scrolling over that area still scrolls the list.)
+The surface uses a small buffer scaled up to cover the output, about
+2 MB at 1080p or 4K. Set to
+.I false
+to let clicks through to other windows instead.
+.br
+Default:
+.RI \(lq true \(rq.
+.PP
+.IR window_width
+and
+.I window_height
+are no longer used; setting them prints a warning and has no effect.
+.TP
+.BI icon_size\  pixels
+Length of a thumbnail's longer side; the other follows
+.IR thumb_aspect .
+.br
+Default:
+.RI \(lq 350 \(rq.
+.TP
+.BI thumb_aspect\  ratio
+Thumbnail width to height, written
+.IR 16:9 ,
+.I 4/3
+or as a number such as
+.IR 1.78 .
+.I 1:1
+is the original square; portrait ratios like
+.I 9:16
+work too. Clamped to between 1:5 and 5:1.
+.br
+Default:
+.RI \(lq 1:1 \(rq.
+.TP
+.BI thumb_shape\  shape
+The outline of each thumbnail, antialiased:
+.IR rounded ,
+.I parallelogram
+(leaning by
+.IR thumb_skew ),
+.I ellipse
+(a circle at 1:1) or
+.I squircle
+(a rounded square, rounder than
+.IR rounded ).
+The selection ring follows the outline, and only the shape itself is
+clickable. Neighbouring parallelograms are packed so their slanted edges are
+.I spacing
+apart rather than
+.I spacing
+plus the lean, so
+.I spacing
+of 0 makes them touch.
+.br
+Default:
+.RI \(lq rounded \(rq.
+.TP
+.BI thumb_skew\  degrees
+How far the
+.I parallelogram
+leans; negative leans the other way. Clamped to \-60..60.
+.br
+Default:
+.RI \(lq 12 \(rq.
+.TP
+.BI thumb_fit\  mode
+How a wallpaper whose shape differs from the thumbnail's is fitted:
+.I cover
+fills the thumbnail and crops the overflow;
+.I contain
+shows the whole wallpaper and leaves the rest of the cell empty.
+.br
+Default:
+.RI \(lq cover \(rq.
+.TP
+.BI view\  view
+How the wallpapers are laid out.
+.I flat
+is the ordinary grid or strip.
+.I carousel
+is Cover Flow: the selected card upright in the middle, the others turned
+inward and receding to either side; it runs sideways.
+.I stack
+is a deck: the selected card in front, the following ones stacked behind it,
+rising and receding; it runs up and down. Both are drawn in perspective with
+the selection frame on the selected card, and the list loops, so the last
+wallpaper sits next to the first. Arrow keys and the mouse wheel (one card per
+notch) move through it; clicking a card other than the selected one brings it
+to the middle, and clicking the selected one applies it.
+.I position
+still says where on screen the picker sits and how it slides in.
+.IR visible_items ,
+.IR grid_columns ,
+.IR grid_rows ,
+.IR select_scale ,
+.I dim_opacity
+and the opening cascade do not apply to the views;
+.I view_visible
+and
+.I view_shade
+take their place, while
+.IR thumb_shape ,
+.I thumb_aspect
+and
+.I icon_size
+shape the cards as usual. If the views would not fit the screen, fewer cards
+are shown.
+.br
+Default:
+.RI \(lq flat \(rq.
+.TP
+.BI view_visible\  count
+Cards shown at once in the carousel and stack, including the selected one,
+1 to 15.
+.br
+Default:
+.RI \(lq 7 \(rq.
+.TP
+.BI view_shade\  factor
+Brightness of the cards that are not selected, 0 (black) to 1.
+.br
+Default:
+.RI \(lq 0.55 \(rq.
+.TP
+.BI carousel_angle\  degrees
+How far the carousel's side cards are turned toward the middle, 0 to 80.
+.br
+Default:
+.RI \(lq 55 \(rq.
+.TP
+.BI carousel_gap\  factor
+Distance from the selected card to the next one, as a fraction of a card's
+width.
+.br
+Default:
+.RI \(lq 0.62 \(rq.
+.TP
+.BI carousel_step\  factor
+Distance between each further card, same units.
+.br
+Default:
+.RI \(lq 0.22 \(rq.
+.TP
+.BI carousel_depth\  factor
+Camera distance as a multiple of a card's longer side, 1.2 to 10. Smaller is
+stronger perspective.
+.br
+Default:
+.RI \(lq 2.5 \(rq.
+.TP
+.BI stack_angle\  degrees
+How far the stack's cards tilt back, 0 to 80.
+.br
+Default:
+.RI \(lq 38 \(rq.
+.TP
+.BI stack_gap\  factor
+How far the first card rises behind the one in front, as a fraction of a
+card's height.
+.br
+Default:
+.RI \(lq 0.16 \(rq.
+.TP
+.BI stack_step\  factor
+How far each further card rises, same units.
+.br
+Default:
+.RI \(lq 0.11 \(rq.
+.TP
+.BI stack_depth\  factor
+Camera distance for the stack; see
+.IR carousel_depth .
+.br
+Default:
+.RI \(lq 3.0 \(rq.
+.TP
+.BI spacing\  pixels
+Gap between thumbnails.
+.br
+Default:
+.RI \(lq 15 \(rq.
+.TP
+.BI padding\  pixels
+Inset from the panel edge. Raised automatically if the selected
+thumbnail's growth (see
+.IR select_scale )
+and ring would otherwise be clipped by the panel.
+.br
+Default:
+.RI \(lq 10 \(rq.
+.TP
+.BI corner_radius\  pixels
+Per\-thumbnail corner rounding. Also rounds the corners of
+.IR parallelogram .
+.br
+Default:
+.RI \(lq 12 \(rq.
+.TP
+.BI window_corner_radius\  pixels
+Icon panel corner rounding.
+.br
+Default:
+.RI \(lq 20 \(rq.
+.TP
+.BI search_bar_height\  pixels
+Default:
+.RI \(lq 44 \(rq.
+.TP
+.BI search_bar_width\  pixels
+The search pill's own width; it is centered on the panel and
+capped at the panel's width. The pill sits under the panel, except for
+.IR "position = bottom" ,
+where it sits above the panel so the panel stays against the screen
+edge. When there is room it also shows a selected/matches counter on
+the right.
+.br
+Default:
+.RI \(lq 300 \(rq.
+.TP
+.BI search_bar_gap\  pixels
+Gap between the panel and the search pill under it.
+.br
+Default:
+.RI \(lq 16 \(rq.
+.TP
+.BI search_bar_corner_radius\  pixels
+Search pill corner rounding. Half the height (the default) makes a
+full pill.
+.br
+Default:
+.RI \(lq 22 \(rq.
+.
+.SH COLORS
+Accepted as
+.RI \(lq "#rrggbb" \(rq
+or
+.RI \(lq "#rrggbbaa" \(rq,
+quoted so the leading
+.B #
+is not mistaken for a comment start. The alpha channel is real
+translucency \(en whether anything shows through it depends on your
+compositor's own blur/blend setup.
+.TP
+.BI background\  color
+Icon panel background.
+.br
+Default:
+.RI \(lq "#1e1e2eeb" \(rq.
+.TP
+.BI search_bar_background\  color
+.br
+Default:
+.RI \(lq "#181825eb" \(rq.
+.TP
+.BI search_text_color\  color
+.br
+Default:
+.RI \(lq "#cdd6f4" \(rq.
+.TP
+.BI highlight_border\  color
+Selection ring color.
+.br
+Default:
+.RI \(lq "#f9e2af" \(rq.
+.TP
+.BI favorite_badge\  bool
+Draw a star on pinned favorites, in every view (on the carousel and stack cards
+it tilts with the card).
+.br
+Default:
+.RI \(lq true \(rq.
+.TP
+.BI favorite_badge_size\  percent
+The star's outer radius as a percentage of the thumbnail's shorter side, 1 to 30.
+.br
+Default:
+.RI \(lq 7 \(rq.
+.TP
+.BI favorite_badge_color\  color
+The star's colour,
+.RI \(lq #rrggbb \(rq .
+.br
+Default:
+.RI \(lq "#f9e2af" \(rq.
+.TP
+.BI highlight_border_width\  pixels
+.br
+Default:
+.RI \(lq 3 \(rq.
+.TP
+.BI dim_opacity\  0\-255
+Alpha that non\-selected thumbnails are drawn at, so the selected
+one stands out without needing a heavier border.
+.RI \(lq 255 \(rq
+disables the dimming entirely.
+.br
+Default:
+.RI \(lq 190 \(rq.
+.
+.SH SEARCH
+The search pill's text and the keyboard repeat used while typing.
+.TP
+.BI search_font\  font
+The font: a family name, looked up through
+.BR fontconfig (3)
+(so aliases work, and a comma\-separated list such as
+.I "Inter, sans\-serif"
+may be given); or a path to a
+.IR .ttf ,
+.I .otf
+or
+.I .ttc
+file, used directly; or
+.I builtin
+for the original pixel font. If the family is not installed,
+walldeck prints a warning and uses whatever fontconfig substitutes. If
+no font can be loaded at all, it falls back to the built\-in pixel font.
+Text is laid out left to right with pair kerning but no shaping, so
+scripts that need it (Arabic, Indic) render unjoined.
+.br
+Default:
+.RI \(lq sans\-serif \(rq.
+.TP
+.BI search_font_size\  pixels
+Default:
+.RI \(lq 18 \(rq.
+.TP
+.BI search_font_weight\  weight
+100 (thin) to 900 (black). Variable fonts honour any value in their
+range; for static families fontconfig picks the nearest installed weight.
+.br
+Default:
+.RI \(lq 400 \(rq.
+.TP
+.BI search_counter\  bool
+Show the dimmed selected/matches count (for example
+.IR 5/24 )
+at the right of the pill when there is room for it.
+.br
+Default:
+.RI \(lq true \(rq.
+.TP
+.BI search_cursor_blink\  bool
+Blink the text cursor in the search pill. It stays solid while you type
+(including held-key repeat) and blinks once input stops.
+.br
+Default:
+.RI \(lq true \(rq.
+.TP
+.BI search_cursor_blink_ms\  ms
+Length of each lit and each dark half of the blink, 50 to 5000.
+.br
+Default:
+.RI \(lq 530 \(rq.
+.TP
+.BI key_repeat_delay_ms\  ms
+.TQ
+.BI key_repeat_rate\  per_second
+How long a held key waits before repeating, and how many repeats per
+second follow. Applies to typing, Backspace, the arrow keys and
+Page Up / Page Down. By default these follow the compositor's own
+keyboard settings (falling back to 400 ms and 25 per second); setting
+either overrides it. A rate of
+.I 0
+turns repeat off.
+.SH ANIMATION
+.TP
+.BI open_duration_ms\  ms
+How long opening takes: the slide in for the edge positions, the
+scale and fade for the centered grid.
+.br
+Default:
+.RI \(lq 200 \(rq.
+.TP
+.BI close_duration_ms\  ms
+.br
+Default:
+.RI \(lq 160 \(rq.
+.TP
+.BI open_style\  style
+.TQ
+.BI close_style\  style
+How the picker enters and leaves.
+.I auto
+slides in from the screen edge for the edge positions and pops for
+the centered grid;
+.I slide
+slides from the anchored edge (the centered grid has no edge, so it pops);
+.I slide_fade
+slides while fading;
+.I pop
+scales up from
+.I open_close_scale_from
+while fading;
+.I fade
+fades only;
+.I none
+appears and disappears instantly.
+.I close_style
+may also be
+.IR same ,
+which follows
+.IR open_style .
+.br
+Default:
+.RI \(lq auto \(rq
+and
+.RI \(lq same \(rq.
+.TP
+.BI open_close_scale_from\  factor
+Used by the
+.I pop
+style, and by
+.I auto
+for the centered grid. The panel scales up from this fraction of its
+full size while opening, and back down to it while closing (with a
+fade) \(en a subtle pop rather than a flat fade.
+.RI \(lq 1.0 \(rq
+disables the scale effect.
+.br
+Default:
+.RI \(lq 0.92 \(rq.
+.TP
+.BI open_close_curve\  curve
+.TQ
+.BI close_curve\  curve
+Easing for opening, and for closing. Either four comma\-separated
+cubic\-bezier control points, same convention as CSS
+.IR cubic\-bezier() ,
+or a name:
+.IR linear ,
+.IR ease ,
+.IR ease_in ,
+.IR ease_out ,
+.IR ease_in_out ,
+.IR ease_out_cubic ,
+.IR ease_in_cubic ,
+.IR ease_out_quint ,
+.IR ease_out_expo ,
+.IR ease_out_back ,
+.I ease_in_back
+or
+.IR ease_in_out_back .
+The
+.I back
+curves overshoot and settle; the group as a whole never leaves its
+surface, so that only shows on the per\-thumbnail
+.I stagger_curve
+below. Names are case\-insensitive and
+.B \-
+and
+.B _
+are interchangeable.
+.I close_curve
+may be
+.IR same .
+.br
+Default:
+.RI \(lq "0.42, 0.0, 0.58, 1.0" \(rq
+(CSS \(lqease\-in\-out\(rq) and
+.RI \(lq same \(rq.
+.TP
+.BI select_scale\  factor
+The selected thumbnail grows to this factor of its size while the
+others fade to
+.IR dim_opacity ,
+both easing in and out as the selection moves rather than snapping.
+.RI \(lq 1.0 \(rq
+turns the growth off.
+.br
+Default:
+.RI \(lq 1.04 \(rq.
+.TP
+.BI select_smoothing\  rate
+How fast that growth and fade follow the selection, per second.
+.br
+Default:
+.RI \(lq 18.0 \(rq.
+.TP
+.BI stagger_ms\  ms
+Opening cascade: the delay between one thumbnail starting to appear
+and the next. The picker finishes opening when the last has settled.
+.RI \(lq 0 \(rq
+turns the cascade off.
+.br
+Default:
+.RI \(lq 0 \(rq.
+.TP
+.BI stagger_duration_ms\  ms
+How long each thumbnail takes to settle.
+.br
+Default:
+.RI \(lq 240 \(rq.
+.TP
+.BI stagger_scale_from\  factor
+Each thumbnail grows from this fraction of its size as it appears.
+.br
+Default:
+.RI \(lq 0.9 \(rq.
+.TP
+.BI stagger_rise\  pixels
+Each thumbnail also rises this far into place.
+.RI \(lq 0 \(rq
+means no travel.
+.br
+Default:
+.RI \(lq 0 \(rq.
+.TP
+.BI stagger_curve\  curve
+Easing for each thumbnail's appearance; accepts the same values as
+.IR open_close_curve .
+.br
+Default:
+.RI \(lq ease_out_cubic \(rq.
+.TP
+.BI scroll_smoothing\  rate
+How fast the rendered scroll position chases the logical scroll
+target, per second. Higher is snappier, lower is floatier.
+.br
+Default:
+.RI \(lq 14.0 \(rq.
+.TP
+.BI highlight_smoothing\  rate
+Same idea, for the sliding selection ring.
+.br
+Default:
+.RI \(lq 20.0 \(rq.
+.TP
+.BI momentum_half_life_ms\  ms
+Touchpad/wheel scroll momentum decay time after input stops.
+.br
+Default:
+.RI \(lq 120.0 \(rq.
+.TP
+.BI wheel_step\  pixels
+Pixels scrolled per discrete mouse\-wheel click. Touchpad scrolling
+uses its own reported delta directly and ignores this.
+.br
+Default:
+.RI \(lq 60 \(rq.
+.
+.SH EXAMPLES
+Minimal override file, changing only the wallpaper directory and
+dimming the secondary target a little as well as blurring it:
+.PP
+.RS
+.EX
+wallpaper_dir = ~/wallpapers
+secondary_effects = "blur:20, dim:0.3"
+.EE
+.RE
+.PP
+Every other key keeps its built\-in default.
+.
+.SH SEE ALSO
+.BR walldeck (1)
+.PP
+The
+.I config.example.conf
+shipped with the project source is the same reference as this page,
+fully annotated, meant to be copied to
+.I ~/.config/walldeck/config.conf
+and edited in place.
+.
+.SH AUTHOR
+See the project's README and LICENSE for authorship and licensing.
